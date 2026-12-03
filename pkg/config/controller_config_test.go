@@ -219,3 +219,36 @@ func TestControllerConfig_validateManageBackendSecurityGroupRulesConfiguration(t
 		})
 	}
 }
+
+func TestControllerConfig_validateDefaultSubnets(t *testing.T) {
+	tests := []struct {
+		name           string
+		defaultSubnets []string
+		wantErr        string
+	}{
+		{
+			name:           "valid subnet IDs",
+			defaultSubnets: []string{"subnet-abc123", "subnet-def456"},
+		},
+		{
+			name:           "nil is valid",
+			defaultSubnets: nil,
+		},
+		{
+			name:           "invalid subnet ID rejected",
+			defaultSubnets: []string{"subnet-abc123", "vpc-123"},
+			wantErr:        `invalid subnet ID "vpc-123" in --default-subnets: must start with "subnet-"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &ControllerConfig{DefaultSubnets: tt.defaultSubnets}
+			err := cfg.validateDefaultSubnets()
+			if tt.wantErr != "" {
+				assert.EqualError(t, err, tt.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}

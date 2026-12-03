@@ -42,7 +42,9 @@ A subnet is classified as public if its route table contains a route to an Inter
 
 ## Subnet Filtering
 
-1. **Cluster Tag Check**: The controller checks for cluster tags on subnets. Subnets with ineligible cluster tags will be filtered out.
+1. **IP Address Availability**: Subnets with insufficient available IP addresses(**<8**) are filtered out.
+
+2. **Cluster Tag Check**: The controller checks for cluster tags on subnets. Subnets with ineligible cluster tags will be filtered out.
 
     | Key                                     | Value                 |
     | --------------------------------------- | --------------------- |
@@ -54,7 +56,30 @@ A subnet is classified as public if its route table contains a route to an Inter
     !!! tip
         You can disable this behavior via the `SubnetsClusterTagCheck` feature flag. When disabled, no cluster tag check will be performed against subnets.
 
-2. **IP Address Availability**: Subnets with insufficient available IP addresses(**<8**) are filtered out.
+    !!! tip
+        You can use [`--default-subnets`](#default-subnets-overrides-cluster-name-tag-discovery) to bypass cluster tag discovery entirely. See below.
+
+## Default Subnets defined from configuration, not tag discovery**
+
+You can specify subnet IDs for load balancer placement using the [`--default-subnets`](configurations.md) controller flag. When set, the controller uses these subnets instead of discovering subnets via `kubernetes.io/cluster/<cluster-name>` tags.
+
+```
+--default-subnets=subnet-abc123,subnet-def456,subnet-ghi789
+```
+
+Benefits of this approach:
+
+- Enables unlimited quantity of clusters to share the same subnet (assuming IP availability). While with the named tagging approach, the quantity is limited by the AWS limit of "50 user-defined tags".
+- It also avoids the need to remove tags from subnets when clusters are destroyed.
+- Self-contained control of the cluster configs and no interference with existing resources. It is bad practice for infrastructure management tooling to modify existing resources which are managed by other systems.
+
+With `--default-subnets`:
+
+* The controller fetches the specified subnets and filters them by [role tag](#subnet-role-tag) (`kubernetes.io/role/elb` or `kubernetes.io/role/internal-elb`) to determine which subnets serve internet-facing vs internal load balancers
+* If no role tags are found, the [reachability fallback](#subnet-reachability) applies (when enabled)
+* The `kubernetes.io/cluster/<cluster-name>` tag is **not required** on subnets
+* [IP address availability](#subnet-filtering) filtering still applies
+* Per-resource subnet annotations (e.g., `alb.ingress.kubernetes.io/subnets`) still override this setting
 
 ## Final Selection
 

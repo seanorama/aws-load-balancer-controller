@@ -41,6 +41,7 @@ const (
 	flagDisableRestrictedSGRules                     = "disable-restricted-sg-rules"
 	flagMaxTargetsPerTargetGroup                     = "max-targets-per-target-group"
 	flagTargetGroupBindingRequeueDuration            = "targetgroupbinding-requeue-duration"
+	flagDefaultSubnets                               = "default-subnets"
 	flagRequiredSecretsLabel                         = "required-secrets-label"
 	defaultLogLevel                                  = "info"
 	defaultGlobalAcceleratorMaxConcurrentReconciles  = 1
@@ -98,6 +99,13 @@ type ControllerConfig struct {
 
 	// Default AWS Tags that will be applied to all AWS resources managed by this controller.
 	DefaultTags map[string]string
+
+	// DefaultSubnets is a list of subnet IDs to use for load balancer subnet discovery
+	// instead of tag-based auto-discovery. When set, the controller skips the
+	// kubernetes.io/cluster/<cluster-name> tag requirement. Role tags
+	// (kubernetes.io/role/elb, kubernetes.io/role/internal-elb) are still used to
+	// determine which subnets serve internet-facing vs internal load balancers.
+	DefaultSubnets []string
 
 	// Default target type for Ingress and Service objects
 	DefaultTargetType string
@@ -220,6 +228,8 @@ func (cfg *ControllerConfig) BindFlags(fs *pflag.FlagSet) {
 		"Maximum number of targets that can be added to an ELB instance. Use this to prevent TargetGroup quotas being exceeded from blocking reconciliation.")
 	fs.DurationVar(&cfg.TargetGroupBindingRequeueDuration, flagTargetGroupBindingRequeueDuration, defaultTargetGroupBindingRequeuDuration,
 		"Duration after which TargetGroupBinding will be requeued for reconciliation when it's waiting for AWS resources to update.")
+	fs.StringSliceVar(&cfg.DefaultSubnets, flagDefaultSubnets, nil,
+		"Default subnet IDs for load balancer placement, bypassing kubernetes.io/cluster/<name> tag discovery. Role tags (kubernetes.io/role/elb, kubernetes.io/role/internal-elb) are still used.")
 	fs.StringVar(&cfg.RequiredSecretsLabel, flagRequiredSecretsLabel, "",
 		"Required label (key=value) that Secrets must have to be read by the controller")
 	cfg.FeatureGates.BindFlags(fs)
@@ -261,6 +271,9 @@ func (cfg *ControllerConfig) Validate() error {
 		return err
 	}
 	if err := cfg.validateRequiredSecretsLabel(); err != nil {
+		return err
+	}
+	if err := cfg.validateDefaultSubnets(); err != nil {
 		return err
 	}
 	return nil
@@ -337,6 +350,15 @@ func (cfg *ControllerConfig) validateRequiredSecretsLabel() error {
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return fmt.Errorf("invalid value %q for --%s: must be in key=value format",
 			cfg.RequiredSecretsLabel, flagRequiredSecretsLabel)
+	}
+	return nil
+}
+
+func (cfg *ControllerConfig) validateDefaultSubnets() error {
+	for _, subnet := range cfg.DefaultSubnets {
+		if !strings.HasPrefix(subnet, "subnet-") {
+			return fmt.Errorf("invalid subnet ID %q in --%s: must start with \"subnet-\"", subnet, flagDefaultSubnets)
+		}
 	}
 	return nil
 }

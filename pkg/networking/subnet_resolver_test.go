@@ -4030,3 +4030,469 @@ func Test_validateSubnetsIPv6CIDR(t *testing.T) {
 		})
 	}
 }
+
+func Test_defaultSubnetsResolver_ResolveViaDiscovery_defaultSubnets(t *testing.T) {
+	type describeSubnetsAsListCall struct {
+		input  *ec2sdk.DescribeSubnetsInput
+		output []ec2types.Subnet
+		err    error
+	}
+	type describeRouteTablesAsListCall struct {
+		input  *ec2sdk.DescribeRouteTablesInput
+		output []ec2types.RouteTable
+		err    error
+	}
+	type fetchAZInfosCall struct {
+		availabilityZoneIDs []string
+		azInfoByAZID        map[string]ec2types.AvailabilityZone
+		err                 error
+	}
+	type fields struct {
+		defaultSubnets                 []string
+		discoveryByReachabilityEnabled bool
+		describeSubnetsAsListCalls     []describeSubnetsAsListCall
+		describeRouteTablesAsListCalls []describeRouteTablesAsListCall
+		fetchAZInfosCalls              []fetchAZInfosCall
+	}
+	type args struct {
+		opts []SubnetsResolveOption
+	}
+	tests := []struct {
+		name    string
+		fields  fields
+		args    args
+		want    []ec2types.Subnet
+		wantErr error
+	}{
+		{
+			name: "default subnets with role tags - internet-facing returns only elb-tagged subnets",
+			fields: fields{
+				defaultSubnets:                 []string{"subnet-1", "subnet-2", "subnet-3"},
+				discoveryByReachabilityEnabled: true,
+				describeSubnetsAsListCalls: []describeSubnetsAsListCall{
+					{
+						input: &ec2sdk.DescribeSubnetsInput{
+							SubnetIds: []string{"subnet-1", "subnet-2", "subnet-3"},
+						},
+						output: []ec2types.Subnet{
+							{
+								SubnetId:                awssdk.String("subnet-1"),
+								AvailabilityZone:        awssdk.String("us-west-2a"),
+								AvailabilityZoneId:      awssdk.String("usw2-az1"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+								},
+							},
+							{
+								SubnetId:                awssdk.String("subnet-2"),
+								AvailabilityZone:        awssdk.String("us-west-2b"),
+								AvailabilityZoneId:      awssdk.String("usw2-az2"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+								},
+							},
+							{
+								SubnetId:                awssdk.String("subnet-3"),
+								AvailabilityZone:        awssdk.String("us-west-2c"),
+								AvailabilityZoneId:      awssdk.String("usw2-az3"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/internal-elb"), Value: awssdk.String("1")},
+								},
+							},
+						},
+					},
+				},
+				fetchAZInfosCalls: []fetchAZInfosCall{
+					{
+						availabilityZoneIDs: []string{"usw2-az1"},
+						azInfoByAZID: map[string]ec2types.AvailabilityZone{
+							"usw2-az1": {ZoneId: awssdk.String("usw2-az1"), ZoneType: awssdk.String("availability-zone")},
+						},
+					},
+					{
+						availabilityZoneIDs: []string{"usw2-az2"},
+						azInfoByAZID: map[string]ec2types.AvailabilityZone{
+							"usw2-az2": {ZoneId: awssdk.String("usw2-az2"), ZoneType: awssdk.String("availability-zone")},
+						},
+					},
+				},
+			},
+			args: args{
+				opts: []SubnetsResolveOption{
+					WithSubnetsResolveLBType(elbv2model.LoadBalancerTypeApplication),
+					WithSubnetsResolveLBScheme(elbv2model.LoadBalancerSchemeInternetFacing),
+				},
+			},
+			want: []ec2types.Subnet{
+				{
+					SubnetId:                awssdk.String("subnet-1"),
+					AvailabilityZone:        awssdk.String("us-west-2a"),
+					AvailabilityZoneId:      awssdk.String("usw2-az1"),
+					AvailableIpAddressCount: awssdk.Int32(100),
+					VpcId:                   awssdk.String("vpc-dummy"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+					},
+				},
+				{
+					SubnetId:                awssdk.String("subnet-2"),
+					AvailabilityZone:        awssdk.String("us-west-2b"),
+					AvailabilityZoneId:      awssdk.String("usw2-az2"),
+					AvailableIpAddressCount: awssdk.Int32(100),
+					VpcId:                   awssdk.String("vpc-dummy"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+					},
+				},
+			},
+		},
+		{
+			name: "default subnets with role tags - internal returns only internal-elb-tagged subnets",
+			fields: fields{
+				defaultSubnets:                 []string{"subnet-1", "subnet-2"},
+				discoveryByReachabilityEnabled: true,
+				describeSubnetsAsListCalls: []describeSubnetsAsListCall{
+					{
+						input: &ec2sdk.DescribeSubnetsInput{
+							SubnetIds: []string{"subnet-1", "subnet-2"},
+						},
+						output: []ec2types.Subnet{
+							{
+								SubnetId:                awssdk.String("subnet-1"),
+								AvailabilityZone:        awssdk.String("us-west-2a"),
+								AvailabilityZoneId:      awssdk.String("usw2-az1"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+								},
+							},
+							{
+								SubnetId:                awssdk.String("subnet-2"),
+								AvailabilityZone:        awssdk.String("us-west-2b"),
+								AvailabilityZoneId:      awssdk.String("usw2-az2"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/internal-elb"), Value: awssdk.String("1")},
+								},
+							},
+						},
+					},
+				},
+				fetchAZInfosCalls: []fetchAZInfosCall{
+					{
+						availabilityZoneIDs: []string{"usw2-az2"},
+						azInfoByAZID: map[string]ec2types.AvailabilityZone{
+							"usw2-az2": {ZoneId: awssdk.String("usw2-az2"), ZoneType: awssdk.String("availability-zone")},
+						},
+					},
+				},
+			},
+			args: args{
+				opts: []SubnetsResolveOption{
+					WithSubnetsResolveLBType(elbv2model.LoadBalancerTypeNetwork),
+					WithSubnetsResolveLBScheme(elbv2model.LoadBalancerSchemeInternal),
+				},
+			},
+			want: []ec2types.Subnet{
+				{
+					SubnetId:                awssdk.String("subnet-2"),
+					AvailabilityZone:        awssdk.String("us-west-2b"),
+					AvailabilityZoneId:      awssdk.String("usw2-az2"),
+					AvailableIpAddressCount: awssdk.Int32(100),
+					VpcId:                   awssdk.String("vpc-dummy"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/internal-elb"), Value: awssdk.String("1")},
+					},
+				},
+			},
+		},
+		{
+			name: "default subnets without role tags - reachability fallback",
+			fields: fields{
+				defaultSubnets:                 []string{"subnet-1", "subnet-2"},
+				discoveryByReachabilityEnabled: true,
+				describeSubnetsAsListCalls: []describeSubnetsAsListCall{
+					{
+						input: &ec2sdk.DescribeSubnetsInput{
+							SubnetIds: []string{"subnet-1", "subnet-2"},
+						},
+						output: []ec2types.Subnet{
+							{
+								SubnetId:                awssdk.String("subnet-1"),
+								AvailabilityZone:        awssdk.String("us-west-2a"),
+								AvailabilityZoneId:      awssdk.String("usw2-az1"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+							},
+							{
+								SubnetId:                awssdk.String("subnet-2"),
+								AvailabilityZone:        awssdk.String("us-west-2b"),
+								AvailabilityZoneId:      awssdk.String("usw2-az2"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+							},
+						},
+					},
+				},
+				describeRouteTablesAsListCalls: []describeRouteTablesAsListCall{
+					{
+						input: &ec2sdk.DescribeRouteTablesInput{
+							Filters: []ec2types.Filter{
+								{
+									Name:   awssdk.String("vpc-id"),
+									Values: []string{"vpc-dummy"},
+								},
+							},
+						},
+						output: []ec2types.RouteTable{
+							{
+								Associations: []ec2types.RouteTableAssociation{
+									{SubnetId: awssdk.String("subnet-1")},
+								},
+								Routes: []ec2types.Route{
+									{GatewayId: awssdk.String("igw-1")},
+								},
+							},
+							{
+								Associations: []ec2types.RouteTableAssociation{
+									{SubnetId: awssdk.String("subnet-2")},
+								},
+								Routes: []ec2types.Route{
+									{GatewayId: awssdk.String("local")},
+								},
+							},
+						},
+					},
+				},
+				fetchAZInfosCalls: []fetchAZInfosCall{
+					{
+						availabilityZoneIDs: []string{"usw2-az1"},
+						azInfoByAZID: map[string]ec2types.AvailabilityZone{
+							"usw2-az1": {ZoneId: awssdk.String("usw2-az1"), ZoneType: awssdk.String("availability-zone")},
+						},
+					},
+				},
+			},
+			args: args{
+				opts: []SubnetsResolveOption{
+					WithSubnetsResolveLBType(elbv2model.LoadBalancerTypeNetwork),
+					WithSubnetsResolveLBScheme(elbv2model.LoadBalancerSchemeInternetFacing),
+				},
+			},
+			want: []ec2types.Subnet{
+				{
+					SubnetId:                awssdk.String("subnet-1"),
+					AvailabilityZone:        awssdk.String("us-west-2a"),
+					AvailabilityZoneId:      awssdk.String("usw2-az1"),
+					AvailableIpAddressCount: awssdk.Int32(100),
+					VpcId:                   awssdk.String("vpc-dummy"),
+				},
+			},
+		},
+		{
+			name: "default subnets ignores cluster tags for other clusters",
+			fields: fields{
+				defaultSubnets:                 []string{"subnet-1", "subnet-2"},
+				discoveryByReachabilityEnabled: true,
+				describeSubnetsAsListCalls: []describeSubnetsAsListCall{
+					{
+						input: &ec2sdk.DescribeSubnetsInput{
+							SubnetIds: []string{"subnet-1", "subnet-2"},
+						},
+						output: []ec2types.Subnet{
+							{
+								SubnetId:                awssdk.String("subnet-1"),
+								AvailabilityZone:        awssdk.String("us-west-2a"),
+								AvailabilityZoneId:      awssdk.String("usw2-az1"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+									{Key: awssdk.String("kubernetes.io/cluster/other-cluster-1"), Value: awssdk.String("shared")},
+									{Key: awssdk.String("kubernetes.io/cluster/other-cluster-2"), Value: awssdk.String("shared")},
+								},
+							},
+							{
+								SubnetId:                awssdk.String("subnet-2"),
+								AvailabilityZone:        awssdk.String("us-west-2b"),
+								AvailabilityZoneId:      awssdk.String("usw2-az2"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+									{Key: awssdk.String("kubernetes.io/cluster/other-cluster-1"), Value: awssdk.String("shared")},
+								},
+							},
+						},
+					},
+				},
+				fetchAZInfosCalls: []fetchAZInfosCall{
+					{
+						availabilityZoneIDs: []string{"usw2-az1"},
+						azInfoByAZID: map[string]ec2types.AvailabilityZone{
+							"usw2-az1": {ZoneId: awssdk.String("usw2-az1"), ZoneType: awssdk.String("availability-zone")},
+						},
+					},
+					{
+						availabilityZoneIDs: []string{"usw2-az2"},
+						azInfoByAZID: map[string]ec2types.AvailabilityZone{
+							"usw2-az2": {ZoneId: awssdk.String("usw2-az2"), ZoneType: awssdk.String("availability-zone")},
+						},
+					},
+				},
+			},
+			args: args{
+				opts: []SubnetsResolveOption{
+					WithSubnetsResolveLBType(elbv2model.LoadBalancerTypeApplication),
+					WithSubnetsResolveLBScheme(elbv2model.LoadBalancerSchemeInternetFacing),
+				},
+			},
+			want: []ec2types.Subnet{
+				{
+					SubnetId:                awssdk.String("subnet-1"),
+					AvailabilityZone:        awssdk.String("us-west-2a"),
+					AvailabilityZoneId:      awssdk.String("usw2-az1"),
+					AvailableIpAddressCount: awssdk.Int32(100),
+					VpcId:                   awssdk.String("vpc-dummy"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+						{Key: awssdk.String("kubernetes.io/cluster/other-cluster-1"), Value: awssdk.String("shared")},
+						{Key: awssdk.String("kubernetes.io/cluster/other-cluster-2"), Value: awssdk.String("shared")},
+					},
+				},
+				{
+					SubnetId:                awssdk.String("subnet-2"),
+					AvailabilityZone:        awssdk.String("us-west-2b"),
+					AvailabilityZoneId:      awssdk.String("usw2-az2"),
+					AvailableIpAddressCount: awssdk.Int32(100),
+					VpcId:                   awssdk.String("vpc-dummy"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+						{Key: awssdk.String("kubernetes.io/cluster/other-cluster-1"), Value: awssdk.String("shared")},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			ec2Client := services.NewMockEC2(ctrl)
+			for _, call := range tt.fields.describeSubnetsAsListCalls {
+				ec2Client.EXPECT().DescribeSubnetsAsList(gomock.Any(), call.input).Return(call.output, call.err)
+			}
+			for _, call := range tt.fields.describeRouteTablesAsListCalls {
+				ec2Client.EXPECT().DescribeRouteTablesAsList(gomock.Any(), call.input).Return(call.output, call.err)
+			}
+			azInfoProvider := NewMockAZInfoProvider(ctrl)
+			for _, call := range tt.fields.fetchAZInfosCalls {
+				azInfoProvider.EXPECT().FetchAZInfos(gomock.Any(), call.availabilityZoneIDs).Return(call.azInfoByAZID, call.err)
+			}
+			r := NewDefaultSubnetsResolver(azInfoProvider, ec2Client, "vpc-dummy", "cluster-dummy",
+				true, false, tt.fields.discoveryByReachabilityEnabled,
+				logr.New(&log.NullLogSink{}))
+			r.SetDefaultSubnets(tt.fields.defaultSubnets)
+			got, err := r.ResolveViaDiscovery(context.Background(), tt.args.opts...)
+			if tt.wantErr != nil {
+				assert.EqualError(t, err, tt.wantErr.Error())
+			} else {
+				assert.NoError(t, err)
+				opts := cmp.Options{
+					cmpopts.IgnoreUnexported(ec2types.Subnet{}),
+					cmpopts.IgnoreUnexported(ec2types.Tag{}),
+				}
+				assert.True(t, cmp.Equal(tt.want, got, opts), "diff", cmp.Diff(tt.want, got, opts))
+			}
+		})
+	}
+}
+
+func Test_filterSubnetsByRoleTag(t *testing.T) {
+	tests := []struct {
+		name       string
+		subnets    []ec2types.Subnet
+		roleTagKey string
+		want       []ec2types.Subnet
+	}{
+		{
+			name: "filters by elb role tag",
+			subnets: []ec2types.Subnet{
+				{
+					SubnetId: awssdk.String("subnet-1"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+					},
+				},
+				{
+					SubnetId: awssdk.String("subnet-2"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/internal-elb"), Value: awssdk.String("1")},
+					},
+				},
+			},
+			roleTagKey: TagKeySubnetPublicELB,
+			want: []ec2types.Subnet{
+				{
+					SubnetId: awssdk.String("subnet-1"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+					},
+				},
+			},
+		},
+		{
+			name: "empty value role tag is accepted",
+			subnets: []ec2types.Subnet{
+				{
+					SubnetId: awssdk.String("subnet-1"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("")},
+					},
+				},
+			},
+			roleTagKey: TagKeySubnetPublicELB,
+			want: []ec2types.Subnet{
+				{
+					SubnetId: awssdk.String("subnet-1"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("")},
+					},
+				},
+			},
+		},
+		{
+			name: "no matching subnets returns nil",
+			subnets: []ec2types.Subnet{
+				{
+					SubnetId: awssdk.String("subnet-1"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/internal-elb"), Value: awssdk.String("1")},
+					},
+				},
+			},
+			roleTagKey: TagKeySubnetPublicELB,
+			want:       nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := filterSubnetsByRoleTag(tt.subnets, tt.roleTagKey)
+			opts := cmp.Options{
+				cmpopts.IgnoreUnexported(ec2types.Subnet{}),
+				cmpopts.IgnoreUnexported(ec2types.Tag{}),
+			}
+			assert.True(t, cmp.Equal(tt.want, got, opts), "diff", cmp.Diff(tt.want, got, opts))
+		})
+	}
+}

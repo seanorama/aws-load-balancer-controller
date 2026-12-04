@@ -42,9 +42,7 @@ A subnet is classified as public if its route table contains a route to an Inter
 
 ## Subnet Filtering
 
-1. **IP Address Availability**: Subnets with insufficient available IP addresses(**<8**) are filtered out.
-
-2. **Cluster Tag Check**: The controller checks for cluster tags on subnets. Subnets with ineligible cluster tags will be filtered out.
+1. **Cluster Tag Check**: The controller checks for cluster tags on subnets. Subnets with ineligible cluster tags will be filtered out.
 
     | Key                                     | Value                 |
     | --------------------------------------- | --------------------- |
@@ -57,9 +55,11 @@ A subnet is classified as public if its route table contains a route to an Inter
         You can disable this behavior via the `SubnetsClusterTagCheck` feature flag. When disabled, no cluster tag check will be performed against subnets.
 
     !!! tip
-        You can use [`--default-subnets`](#default-subnets-overrides-cluster-name-tag-discovery) to bypass cluster tag discovery entirely. See below.
+        You can use [`--default-subnets`](#default-subnets-defined-from-configuration-not-tag-discovery) to bypass cluster tag discovery entirely. See below.
 
-## Default Subnets defined from configuration, not tag discovery**
+2. **IP Address Availability**: Subnets with insufficient available IP addresses(**<8**) are filtered out.
+
+## Default Subnets defined from configuration, not tag discovery
 
 You can specify subnet IDs for load balancer placement using the [`--default-subnets`](configurations.md) controller flag. When set, the controller uses these subnets instead of discovering subnets via `kubernetes.io/cluster/<cluster-name>` tags.
 
@@ -69,9 +69,10 @@ You can specify subnet IDs for load balancer placement using the [`--default-sub
 
 Benefits of this approach:
 
-- Enables unlimited quantity of clusters to share the same subnet (assuming IP availability). While with the named tagging approach, the quantity is limited by the AWS limit of "50 user-defined tags".
-- It also avoids the need to remove tags from subnets when clusters are destroyed.
-- Self-contained control of the cluster configs and no interference with existing resources. It is bad practice for infrastructure management tooling to modify existing resources which are managed by other systems.
+- Eliminates cluster limit imposed by the 50-tag-per-subnet AWS limit. Other limits still apply.
+- Avoids the need to manage tagging, and the risks involved with failing to remove tags when clusters are destroyed.
+- Self-contained and declarative control of configs, which eases management and reduces risk.
+- No interference with existing resources. It is bad practice for infrastructure management tooling to modify existing resources which are managed by other systems.
 
 With `--default-subnets`:
 

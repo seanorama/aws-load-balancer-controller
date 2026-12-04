@@ -214,6 +214,12 @@ func (r *defaultSubnetsResolver) ResolveViaDiscovery(ctx context.Context, opts .
 		if fetchErr != nil {
 			return nil, fmt.Errorf("failed to fetch default subnets: %w", fetchErr)
 		}
+		for _, subnet := range allSubnets {
+			if awssdk.ToString(subnet.VpcId) != r.vpcID {
+				return nil, fmt.Errorf("default subnet %s belongs to VPC %s, not the controller VPC %s",
+					awssdk.ToString(subnet.SubnetId), awssdk.ToString(subnet.VpcId), r.vpcID)
+			}
+		}
 		subnets = filterSubnetsByRoleTag(allSubnets, subnetRoleTagKey)
 		if len(subnets) == 0 && r.discoverByReachabilityEnabled {
 			subnets, err = r.filterSubnetsByReachability(ctx, allSubnets, needsPublicSubnet)

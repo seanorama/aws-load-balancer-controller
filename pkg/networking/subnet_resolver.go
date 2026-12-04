@@ -202,7 +202,15 @@ func (r *defaultSubnetsResolver) ResolveViaDiscovery(ctx context.Context, opts .
 	skipClusterTagCheck := false
 
 	if len(r.defaultSubnets) > 0 {
-		allSubnets, fetchErr := r.listSubnetsByIDs(ctx, r.defaultSubnets)
+		seen := make(map[string]bool)
+		dedupedIDs := make([]string, 0, len(r.defaultSubnets))
+		for _, id := range r.defaultSubnets {
+			if !seen[id] {
+				dedupedIDs = append(dedupedIDs, id)
+				seen[id] = true
+			}
+		}
+		allSubnets, fetchErr := r.listSubnetsByIDs(ctx, dedupedIDs)
 		if fetchErr != nil {
 			return nil, fmt.Errorf("failed to fetch default subnets: %w", fetchErr)
 		}

@@ -4381,6 +4381,117 @@ func Test_defaultSubnetsResolver_ResolveViaDiscovery_defaultSubnets(t *testing.T
 				},
 			},
 		},
+		{
+			name: "default subnets deduplicates repeated subnet IDs",
+			fields: fields{
+				defaultSubnets:                 []string{"subnet-1", "subnet-2", "subnet-1"},
+				discoveryByReachabilityEnabled: true,
+				describeSubnetsAsListCalls: []describeSubnetsAsListCall{
+					{
+						input: &ec2sdk.DescribeSubnetsInput{
+							SubnetIds: []string{"subnet-1", "subnet-2"},
+						},
+						output: []ec2types.Subnet{
+							{
+								SubnetId:                awssdk.String("subnet-1"),
+								AvailabilityZone:        awssdk.String("us-west-2a"),
+								AvailabilityZoneId:      awssdk.String("usw2-az1"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+								},
+							},
+							{
+								SubnetId:                awssdk.String("subnet-2"),
+								AvailabilityZone:        awssdk.String("us-west-2b"),
+								AvailabilityZoneId:      awssdk.String("usw2-az2"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-dummy"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+								},
+							},
+						},
+					},
+				},
+				fetchAZInfosCalls: []fetchAZInfosCall{
+					{
+						availabilityZoneIDs: []string{"usw2-az1"},
+						azInfoByAZID: map[string]ec2types.AvailabilityZone{
+							"usw2-az1": {ZoneId: awssdk.String("usw2-az1"), ZoneType: awssdk.String("availability-zone")},
+						},
+					},
+					{
+						availabilityZoneIDs: []string{"usw2-az2"},
+						azInfoByAZID: map[string]ec2types.AvailabilityZone{
+							"usw2-az2": {ZoneId: awssdk.String("usw2-az2"), ZoneType: awssdk.String("availability-zone")},
+						},
+					},
+				},
+			},
+			args: args{
+				opts: []SubnetsResolveOption{
+					WithSubnetsResolveLBType(elbv2model.LoadBalancerTypeApplication),
+					WithSubnetsResolveLBScheme(elbv2model.LoadBalancerSchemeInternetFacing),
+				},
+			},
+			want: []ec2types.Subnet{
+				{
+					SubnetId:                awssdk.String("subnet-1"),
+					AvailabilityZone:        awssdk.String("us-west-2a"),
+					AvailabilityZoneId:      awssdk.String("usw2-az1"),
+					AvailableIpAddressCount: awssdk.Int32(100),
+					VpcId:                   awssdk.String("vpc-dummy"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+					},
+				},
+				{
+					SubnetId:                awssdk.String("subnet-2"),
+					AvailabilityZone:        awssdk.String("us-west-2b"),
+					AvailabilityZoneId:      awssdk.String("usw2-az2"),
+					AvailableIpAddressCount: awssdk.Int32(100),
+					VpcId:                   awssdk.String("vpc-dummy"),
+					Tags: []ec2types.Tag{
+						{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+					},
+				},
+			},
+		},
+		{
+			name: "default subnets rejects subnet from wrong VPC",
+			fields: fields{
+				defaultSubnets:                 []string{"subnet-1"},
+				discoveryByReachabilityEnabled: true,
+				describeSubnetsAsListCalls: []describeSubnetsAsListCall{
+					{
+						input: &ec2sdk.DescribeSubnetsInput{
+							SubnetIds: []string{"subnet-1"},
+						},
+						output: []ec2types.Subnet{
+							{
+								SubnetId:                awssdk.String("subnet-1"),
+								AvailabilityZone:        awssdk.String("us-west-2a"),
+								AvailabilityZoneId:      awssdk.String("usw2-az1"),
+								AvailableIpAddressCount: awssdk.Int32(100),
+								VpcId:                   awssdk.String("vpc-other"),
+								Tags: []ec2types.Tag{
+									{Key: awssdk.String("kubernetes.io/role/elb"), Value: awssdk.String("1")},
+								},
+							},
+						},
+					},
+				},
+			},
+			args: args{
+				opts: []SubnetsResolveOption{
+					WithSubnetsResolveLBType(elbv2model.LoadBalancerTypeApplication),
+					WithSubnetsResolveLBScheme(elbv2model.LoadBalancerSchemeInternetFacing),
+				},
+			},
+			wantErr: errors.New("default subnet subnet-1 belongs to VPC vpc-other, not the controller VPC vpc-dummy"),
+		},
 	}
 
 	for _, tt := range tests {

@@ -54,7 +54,33 @@ A subnet is classified as public if its route table contains a route to an Inter
     !!! tip
         You can disable this behavior via the `SubnetsClusterTagCheck` feature flag. When disabled, no cluster tag check will be performed against subnets.
 
+    !!! tip
+        You can use [`--default-subnets`](#default-subnets-defined-from-configuration-not-tag-discovery) to bypass cluster tag discovery entirely. See below.
+
 2. **IP Address Availability**: Subnets with insufficient available IP addresses(**<8**) are filtered out.
+
+## Default Subnets defined from configuration, not tag discovery
+
+You can specify subnet IDs for load balancer placement using the [`--default-subnets`](configurations.md) controller flag. When set, the controller uses these subnets instead of discovering subnets via `kubernetes.io/cluster/<cluster-name>` tags.
+
+```
+--default-subnets=subnet-abc123,subnet-def456,subnet-ghi789
+```
+
+Benefits of this approach:
+
+- Eliminates cluster limit imposed by the 50-tag-per-subnet AWS limit. Other limits still apply.
+- Avoids the need to manage tagging, and the risks involved with failing to remove tags when clusters are destroyed.
+- Self-contained and declarative control of configs, which eases management and reduces risk.
+- No interference with existing resources. It is bad practice for infrastructure management tooling to modify existing resources which are managed by other systems.
+
+With `--default-subnets`:
+
+* The controller fetches the specified subnets and filters them by [role tag](#subnet-role-tag) (`kubernetes.io/role/elb` or `kubernetes.io/role/internal-elb`) to determine which subnets serve internet-facing vs internal load balancers
+* If no role tags are found, the [reachability fallback](#subnet-reachability) applies (when enabled)
+* The `kubernetes.io/cluster/<cluster-name>` tag is **not required** on subnets
+* [IP address availability](#subnet-filtering) filtering still applies
+* Per-resource subnet annotations (e.g., `alb.ingress.kubernetes.io/subnets`) still override this setting
 
 ## Final Selection
 

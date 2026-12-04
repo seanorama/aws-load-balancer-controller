@@ -137,6 +137,11 @@ func NewDefaultSubnetsResolver(
 	}
 }
 
+// SetDefaultSubnets configures subnet IDs that bypass cluster tag discovery.
+func (r *defaultSubnetsResolver) SetDefaultSubnets(subnets []string) {
+	r.defaultSubnets = subnets
+}
+
 var _ SubnetsResolver = &defaultSubnetsResolver{}
 
 // default implementation for SubnetsResolver.
@@ -169,6 +174,8 @@ type defaultSubnetsResolver struct {
 	albSingleSubnetEnabled bool
 	// whether to enable discovery subnet by reachability(public/private)
 	discoverByReachabilityEnabled bool
+	// when set, ResolveViaDiscovery uses these subnet IDs instead of tag-based discovery
+	defaultSubnets []string
 	// the minimal available IP address required for ELB subnets
 	minimalAvailableIPAddressCount int32
 	logger                         logr.Logger
@@ -190,23 +197,99 @@ func (r *defaultSubnetsResolver) ResolveViaDiscovery(ctx context.Context, opts .
 	default:
 		return nil, fmt.Errorf("unknown lbScheme: %v", resolveOpts.LBScheme)
 	}
-	tagFilters := map[string][]string{subnetRoleTagKey: {"", "1"}}
-	subnets, err := r.listSubnetsByTagFilters(ctx, tagFilters)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list subnets by role tag: %w", err)
-	}
-	// when there are no subnets with matching role tag, we fallback to discovery by subnet reachability.
-	if len(subnets) == 0 && r.discoverByReachabilityEnabled {
-		subnets, err = r.listSubnetsByReachability(ctx, needsPublicSubnet)
+	var subnets []ec2types.Subnet
+	var err error
+	skipClusterTagCheck := false
+
+	if len(r.defaultSubnets) > 0 {
+		seen := make(map[string]bool)
+		dedupedIDs := make([]string, 0, len(r.defaultSubnets))
+		for _, id := range r.defaultSubnets {
+			if !seen[id] {
+				dedupedIDs = append(dedupedIDs, id)
+				seen[id] = true
+			}
+		}
+		allSubnets, fetchErr := r.listSubnetsByIDs(ctx, dedupedIDs)
+		if fetchErr != nil {
+			return nil, fmt.Errorf("failed to fetch default subnets: %w", fetchErr)
+		}
+		for _, subnet := range allSubnets {
+			if awssdk.ToString(subnet.VpcId) != r.vpcID {
+				return nil, fmt.Errorf("default subnet %s belongs to VPC %s, not the controller VPC %s",
+					awssdk.ToString(subnet.SubnetId), awssdk.ToString(subnet.VpcId), r.vpcID)
+			}
+		}
+		subnets = filterSubnetsByRoleTag(allSubnets, subnetRoleTagKey)
+		if len(subnets) == 0 && r.discoverByReachabilityEnabled {
+			subnets, err = r.filterSubnetsByReachability(ctx, allSubnets, needsPublicSubnet)
+			if err != nil {
+				return nil, fmt.Errorf("failed to filter default subnets by reachability: %w", err)
+			}
+		}
+		skipClusterTagCheck = true
+	} else {
+		tagFilters := map[string][]string{subnetRoleTagKey: {"", "1"}}
+		subnets, err = r.listSubnetsByTagFilters(ctx, tagFilters)
 		if err != nil {
-			return nil, fmt.Errorf("failed to list subnets by reachability: %w", err)
+			return nil, fmt.Errorf("failed to list subnets by role tag: %w", err)
+		}
+		if len(subnets) == 0 && r.discoverByReachabilityEnabled {
+			subnets, err = r.listSubnetsByReachability(ctx, needsPublicSubnet)
+			if err != nil {
+				return nil, fmt.Errorf("failed to list subnets by reachability: %w", err)
+			}
 		}
 	}
-	chosenSubnets, err := r.chooseAndValidateSubnetsPerAZ(ctx, subnets, resolveOpts)
+	chosenSubnets, err := r.chooseAndValidateSubnetsPerAZ(ctx, subnets, resolveOpts, skipClusterTagCheck)
 	if err != nil {
 		return nil, err
 	}
 	return chosenSubnets, nil
+}
+
+// filterSubnetsByRoleTag returns subnets that have the given role tag key with value "" or "1".
+func filterSubnetsByRoleTag(subnets []ec2types.Subnet, roleTagKey string) []ec2types.Subnet {
+	var filtered []ec2types.Subnet
+	for _, subnet := range subnets {
+		for _, tag := range subnet.Tags {
+			if awssdk.ToString(tag.Key) == roleTagKey {
+				v := awssdk.ToString(tag.Value)
+				if v == "" || v == "1" {
+					filtered = append(filtered, subnet)
+					break
+				}
+			}
+		}
+	}
+	return filtered
+}
+
+// filterSubnetsByReachability filters subnets by public/private reachability.
+func (r *defaultSubnetsResolver) filterSubnetsByReachability(ctx context.Context, subnets []ec2types.Subnet, needsPublicSubnet bool) ([]ec2types.Subnet, error) {
+	routeTablesReq := &ec2sdk.DescribeRouteTablesInput{
+		Filters: []ec2types.Filter{
+			{
+				Name:   awssdk.String(ec2FilterNameVpcID),
+				Values: []string{r.vpcID},
+			},
+		},
+	}
+	routeTables, err := r.ec2Client.DescribeRouteTablesAsList(ctx, routeTablesReq)
+	if err != nil {
+		return nil, err
+	}
+	var matched []ec2types.Subnet
+	for _, subnet := range subnets {
+		isPublic, err := r.isSubnetContainsRouteToIGW(awssdk.ToString(subnet.SubnetId), routeTables)
+		if err != nil {
+			return nil, err
+		}
+		if isPublic == needsPublicSubnet {
+			matched = append(matched, subnet)
+		}
+	}
+	return matched, nil
 }
 
 func (r *defaultSubnetsResolver) ResolveViaSelector(ctx context.Context, selector elbv2api.SubnetSelector, opts ...SubnetsResolveOption) ([]ec2types.Subnet, error) {
@@ -528,8 +611,9 @@ func (r *defaultSubnetsResolver) validateSubnetsIPv6CIDR(subnets []ec2types.Subn
 }
 
 // chooseAndValidateSubnetsPerAZ will choose one subnet per AZ from eligible subnets and then validate against chosen subnets.
-func (r *defaultSubnetsResolver) chooseAndValidateSubnetsPerAZ(ctx context.Context, subnets []ec2types.Subnet, resolveOpts SubnetsResolveOptions) ([]ec2types.Subnet, error) {
-	categorizedSubnets := r.categorizeSubnetsByEligibility(subnets, resolveOpts)
+func (r *defaultSubnetsResolver) chooseAndValidateSubnetsPerAZ(ctx context.Context, subnets []ec2types.Subnet, resolveOpts SubnetsResolveOptions, skipClusterTagCheck ...bool) ([]ec2types.Subnet, error) {
+	skip := len(skipClusterTagCheck) > 0 && skipClusterTagCheck[0]
+	categorizedSubnets := r.categorizeSubnetsByEligibility(subnets, resolveOpts, skip)
 	chosenSubnets := r.chooseSubnetsPerAZ(categorizedSubnets.eligible)
 	if len(chosenSubnets) == 0 {
 		// only mention the IPv6 criterion when it actually applied, to keep the IPv4 message unchanged.
@@ -558,11 +642,12 @@ type categorizeSubnetsByEligibilityResult struct {
 }
 
 // categorizeSubnetsByEligibility will categorize subnets based it's eligibility of ELB subnet
-func (r *defaultSubnetsResolver) categorizeSubnetsByEligibility(subnets []ec2types.Subnet, resolveOpts SubnetsResolveOptions) categorizeSubnetsByEligibilityResult {
+func (r *defaultSubnetsResolver) categorizeSubnetsByEligibility(subnets []ec2types.Subnet, resolveOpts SubnetsResolveOptions, skipClusterTagCheck ...bool) categorizeSubnetsByEligibilityResult {
+	skipCluster := len(skipClusterTagCheck) > 0 && skipClusterTagCheck[0]
 	requiresIPv6 := isIPv6CIDRRequired(resolveOpts.LBIPAddressType)
 	var ret categorizeSubnetsByEligibilityResult
 	for _, subnet := range subnets {
-		if !r.isSubnetContainsEligibleClusterTag(subnet) {
+		if !skipCluster && !r.isSubnetContainsEligibleClusterTag(subnet) {
 			ret.ineligibleClusterTag = append(ret.ineligibleClusterTag, subnet)
 			continue
 		}

@@ -196,6 +196,7 @@ func main() {
 		controllerCFG.FeatureGates.Enabled(config.ALBSingleSubnet),
 		controllerCFG.FeatureGates.Enabled(config.SubnetDiscoveryByReachability),
 		ctrl.Log.WithName("subnets-resolver"))
+	subnetResolver.SetDefaultSubnets(controllerCFG.DefaultSubnets)
 	multiClusterManager := targetgroupbinding.NewMultiClusterManager(mgr.GetClient(), mgr.GetAPIReader(), ctrl.Log)
 
 	nodeInfoProvider := networking.NewDefaultNodeInfoProvider(cloud.EC2(), ctrl.Log)
